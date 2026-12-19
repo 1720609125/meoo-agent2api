@@ -1,0 +1,24 @@
+[package]
+name = "meoo-agent2api"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Agent2API provider plugin: Meoo (秒悟) Agent via web device authorization / API key, conversation resume, model catalog, usage & daily check-in"
+
+[lib]
+name = "meoo"
+crate-type = ["cdylib"]
+
+[dependencies]
+agent2api-wasm-sdk = { git = "https://github.com/ProvidersPlugin/Agent2Providers", branch = "main" }
+serde_json = "1"
+base64 = "0.22"
+sha2 = "0.10"
+url = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
