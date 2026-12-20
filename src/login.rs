@@ -129,6 +129,12 @@ pub fn start(params: &Value) -> Result<Value> {
 /// 网页登录（methodIndex 0）由宿主内嵌浏览器捕获 Cookie 后回调这里；
 /// 设备授权方式无需回调地址，保留占位失败提示。
 pub fn callback(params: &Value) -> Result<Value> {
+    if params["flow"]
+        .as_str()
+        .is_some_and(|flow| flow.starts_with("cookie_login_"))
+    {
+        return weblogin::callback(params);
+    }
     let snap = snapshot()?;
     if snap.compatible && snap.value["phase"].as_str() == Some("web") {
         return weblogin::callback(params);
@@ -138,6 +144,9 @@ pub fn callback(params: &Value) -> Result<Value> {
 
 pub fn poll(params: &Value) -> Result<Value> {
     let flow = flow(params)?;
+    if flow.starts_with("cookie_login_") {
+        return weblogin::poll(&flow);
+    }
     let snap = snapshot()?;
     if !snap.compatible || snap.value.is_null() {
         return Ok(json!({ "state": "failed", "message": "Meoo 登录已取消或过期，请重新发起" }));
@@ -170,9 +179,10 @@ pub fn poll(params: &Value) -> Result<Value> {
 pub fn cancel(params: &Value) -> Result<Value> {
     flow(params)?;
     let _ = sdk::cookie_login::cancel(params);
-    let snap = snapshot()?;
-    if !snap.value.is_null() {
-        clear(&snap)?;
+    if let Ok(snap) = snapshot() {
+        if !snap.value.is_null() {
+            let _ = clear(&snap);
+        }
     }
     Ok(Value::Null)
 }

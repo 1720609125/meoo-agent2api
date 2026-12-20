@@ -283,6 +283,36 @@ pub fn web_get(path: &str, cookie: &str, timeout_ms: u64) -> Result<HttpReply> {
     Ok(HttpReply::from_bytes(status, &bytes))
 }
 
+/// 网页端接口：获取 Meoo 阿里云 SSO 登录地址（`data.loginUrl`）。
+pub fn web_login_url(timeout_ms: u64) -> Result<String> {
+    let headers = json!({
+        "accept": "application/json",
+        "referer": endpoints::WEB_REFERER,
+        "user-agent": endpoints::WEB_UA,
+    });
+    let response = http::open_timeout(
+        "GET",
+        &format!("{}{}", endpoints::BASE, endpoints::WEB_LOGIN_URL_PATH),
+        headers,
+        None,
+        timeout_ms,
+    )?;
+    let status = response.status;
+    let bytes = response.bytes(WEB_LIMIT)?;
+    let reply = HttpReply::from_bytes(status, &bytes);
+    if !reply.is_success() {
+        return Err(api_error(&reply, "获取 Meoo 网页登录地址"));
+    }
+    reply
+        .body
+        .pointer("/data/loginUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| Error::http(502, "Meoo 未返回网页登录地址，请稍后重试"))
+}
+
 /// 网页 Cookie 是否已失效（401/403、NEED_LOGIN 系列业务码或 need_login）。
 pub fn web_need_login(status: u16, body: &Value) -> bool {
     if matches!(status, 401 | 403) {

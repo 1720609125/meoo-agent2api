@@ -1,8 +1,8 @@
 {
   "id": "meoo-agent2api",
   "name": "Meoo 秒悟",
-  "description": "接入 Meoo 秒悟 Agent：网页登录（宿主内嵌官方登录窗口，自动捕获网页 Cookie 并创建个人 meoo_ak_ API Key）/ meoo_ak_ API Key / 凭据文本导入，支持对话与 conversation_id 会话续接、模型与性能档位目录、积分用量查询，以及用网页 Cookie 领取每日登录积分。",
-  "version": "0.1.1",
+  "description": "接入 Meoo 秒悟 Agent：网页登录（桌面内嵌窗口自动兑换网页 Cookie；浏览器/手机面板可粘贴网页 Cookie；自动创建个人 meoo_ak_ API Key）/ meoo_ak_ API Key / 凭据文本导入，支持对话与 conversation_id 会话续接、模型与性能档位目录、积分用量查询，以及用网页 Cookie 领取每日登录积分。",
+  "version": "0.1.2",
   "protocol": 1,
   "license": "AGPL-3.0-only",
   "provider_category": "agent",

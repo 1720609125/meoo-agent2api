@@ -594,7 +594,7 @@ pub fn normalize(params: &Value) -> Result<Value> {
     if !cookie.is_empty() {
         if !has_required_cookies(&cookie) {
             let message = if api_key.is_empty() {
-                "Meoo 登录窗口没有返回完整的网页 Cookie（缺少 oneday_sid 或 login_oneday_ticket）：请重新发起「Meoo 网页登录」；网页 / 手机面板请改用「Meoo API Key」并填写 meoo.com 的整行网页 Cookie"
+                "Meoo 登录窗口没有返回完整的网页 Cookie（缺少 oneday_sid 或 login_oneday_ticket）：请重新发起「Meoo 网页登录」；网页 / 手机面板可改用「导入凭据文本」粘贴 meoo.com 的整行 Cookie，或用「Meoo API Key」并填写网页 Cookie"
             } else {
                 "网页 Cookie 缺少必要字段：需同时包含 oneday_sid 与 login_oneday_ticket。请在浏览器打开 meoo.com → F12 → Network → 点任意 meoo.com 请求 → 复制 Request Headers 里的整行 Cookie"
             };

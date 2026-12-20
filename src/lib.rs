@@ -74,7 +74,7 @@ fn metadata() -> Value {
             {
                 "kind": "browser",
                 "button": "网页登录",
-                "hint": "Meoo 网页登录：在宿主内嵌官方登录窗口完成登录（阿里云账号密码 / 验证码 / 扫码），自动捕获 meoo.com 网页 Cookie 并创建个人 API Key，对话与每日签到都可直接用。"
+                "hint": "Meoo 网页登录：桌面内嵌窗口完成阿里云登录后自动换取 meoo.com 网页 Cookie 并创建个人 API Key；浏览器 / 手机面板可在外置浏览器登录后把 meoo.com 整行 Cookie 粘贴到手动回调框（或「导入凭据文本」）提交，同样自动创建 API Key，对话与每日签到都可直接用。"
             },
             {
                 "kind": "token",
@@ -156,7 +156,7 @@ fn auth_methods() -> Value {
             "methodIndex": 0,
             "type": "oauth",
             "label": "Meoo 网页登录（自动保存签到 Cookie）",
-            "instructions": "在宿主内嵌的官方登录窗口完成 Meoo 登录（阿里云账号密码 / 短信验证码 / 扫码）即可添加账号；成功后自动创建个人 API Key 并保存 meoo.com 网页 Cookie，对话与每日签到都能直接用。网页 / 手机面板请改用「Meoo API Key」并填写网页 Cookie，或导入凭据文本。",
+            "instructions": "桌面端：在内嵌官方登录窗口完成 Meoo 登录（阿里云账号密码 / 短信验证码 / 扫码），回调由插件自动兑换 meoo.com 网页 Cookie 并创建个人 API Key，对话与每日签到都能直接用。浏览器 / 手机面板：会打开系统浏览器登录 Meoo，登录成功后按 F12 → Network → 点任意 meoo.com 请求 → 复制 Request Headers 的整行 Cookie（含 oneday_sid 与 login_oneday_ticket），粘贴到下方「授权码或令牌」输入框提交即可。",
             "prompts": [
                 { "key": "name", "type": "text", "label": "备注名", "optional": true },
                 { "key": "projectUrlId", "type": "text", "label": "项目 urlId（可选，多项目时指定）", "optional": true }
@@ -183,7 +183,7 @@ fn auth_methods() -> Value {
             "methodIndex": 2,
             "type": "api",
             "label": "导入凭据文本",
-            "instructions": "选择或粘贴 Meoo 凭据文本（meoo_ak_ 开头的 API Key，或含 apiKey / webCookie / projectUrlId 的 JSON）即可导入账号。",
+            "instructions": "选择或粘贴 Meoo 凭据文本即可导入账号：meoo_ak_ 开头的 API Key、meoo.com 的整行网页 Cookie（含 oneday_sid 与 login_oneday_ticket，仅贴 Cookie 会自动创建个人 API Key，无需另填 Key），或含 apiKey / webCookie / projectUrlId 的 JSON。",
             "prompts": [
                 { "key": "credentialJson", "type": "text", "label": "凭据文本", "secret": true }
             ]

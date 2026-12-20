@@ -28,6 +28,10 @@ pub const ENTITLEMENT_PATH: &str = "/open/v1/cli-compat/account/entitlement";
 
 /// 网页会话：当前登录用户（校验 Cookie）。
 pub const WEB_ME_PATH: &str = "/api/v1/user/me";
+/// 网页登录：生成阿里云 SSO 授权地址（`data.loginUrl`，回调固定为 `/aliyunLogin`）。
+pub const WEB_LOGIN_URL_PATH: &str = "/api/auth/login_url?edition=personal";
+/// 网页登录：阿里云 SSO 登录完成后的固定回调路径。
+pub const WEB_ALIYUN_CALLBACK_PATH: &str = "/aliyunLogin";
 /// 网页会话：初始化 + 当日登录积分发放（原 Web 前端同款入口）。
 pub const WEB_ENTITLEMENT_INIT_PATH: &str = "/api/mc/entitlement/init";
 
