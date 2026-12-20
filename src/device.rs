@@ -1,11 +1,18 @@
-//! Meoo 网页设备授权登录（社区逆向自 meoo.com/cli/login 的授权会话，无需回调地址）。
+//! Meoo 网页设备授权登录与「用网页 Cookie 换个人 API Key」。
 //!
+//! 设备授权（外置浏览器，无需回调地址）：
 //! 1. `POST /api/v1/cli/auth/session`（`X-Meoo-Client: cli`，body `{}`）→ `data.sessionId`
 //! 2. 浏览器打开 `https://meoo.com/cli/login?session_id=<sessionId>`，登录并确认授权
 //! 3. 宿主按 `poll_interval_ms` 轮询 `login.poll` → `GET /api/v1/cli/auth/session/<sessionId>`
 //!    → `data.status`：pending / approved（带个人 `apiKey`、userId、username）/ denied / expired
 //! 4. approved 后用 `account::normalize` 走与 API Key 表单相同的在线校验与项目解析，再
 //!    `sdk::login::done` 交回宿主。
+//!
+//! 网页 Cookie 登录（宿主内嵌官方登录窗口，`weblogin.rs`）：
+//! - 宿主捕获 meoo.com 的网页 Cookie 后，本模块复用原网页 `/cli/login` 的两步：
+//!   `POST /api/v1/cli/auth/approve`（带 Cookie、Origin、Referer）批准一个新会话，再轮询
+//!   `GET /api/v1/cli/auth/session/<sessionId>` 取回个人 `meoo_ak_` API Key；
+//! - 这样账号同时拥有 API Key（对话）和网页 Cookie（每日签到），不再需要手工复制 Cookie。
 
 use agent2api_wasm_sdk::{
     self as sdk, http,
@@ -39,7 +46,7 @@ fn read_reply(response: http::Response) -> Result<client::HttpReply> {
     Ok(client::HttpReply::from_bytes(status, &bytes))
 }
 
-fn create_session() -> Result<String> {
+pub(crate) fn create_session() -> Result<String> {
     let url = format!("{}{}", endpoints::BASE, endpoints::DEVICE_SESSION_PATH);
     let response = http::open_timeout(
         "POST",
@@ -105,6 +112,84 @@ fn fetch_status(session_id: &str) -> Result<Status> {
             format!("Meoo 网页授权返回未知状态：{}", client::clean_text(other, 40)),
         )),
     }
+}
+
+/// 用网页 Cookie 调用原 `/cli/login` 页面的批准接口 `POST /api/v1/cli/auth/approve`。
+fn approve_session(session_id: &str, cookie: &str, tenant_id: &str) -> Result<()> {
+    let url = format!("{}{}", endpoints::BASE, endpoints::DEVICE_APPROVE_PATH);
+    let mut headers = json!({
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "Cookie": cookie,
+        "Origin": endpoints::BASE,
+        "Referer": format!(
+            "{}/cli/login?session_id={}",
+            endpoints::BASE,
+            endpoints::encode_segment(session_id)
+        ),
+        "User-Agent": endpoints::WEB_UA,
+    });
+    if !tenant_id.is_empty() {
+        headers["X-Tenant-Id"] = json!(tenant_id);
+    }
+    // 与网页 `/cli/login` 提交的默认字段一致（keyName / keyDescription，不设过期时间）。
+    let body = json!({
+        "sessionId": session_id,
+        "keyName": "CLI 自动登录",
+        "keyDescription": "通过浏览器授权自动创建（Agent2API 网页登录）",
+    });
+    let response = http::open_timeout(
+        "POST",
+        &url,
+        headers,
+        Some(&body),
+        REQUEST_TIMEOUT_MS,
+    )?;
+    let reply = read_reply(response)?;
+    if client::web_need_login(reply.status, &reply.body) {
+        return Err(Error::http(
+            401,
+            "Meoo 网页登录状态已失效（NEED_LOGIN），请重新发起「Meoo 网页登录」",
+        )
+        .with_code("meoo_auth"));
+    }
+    if !reply.is_success() {
+        return Err(client::api_error(&reply, "批准 Meoo CLI 登录"));
+    }
+    Ok(())
+}
+
+/// 网页登录账号用 Cookie 自动批准一个新 CLI 授权会话并取回个人 `meoo_ak_` API Key，
+/// 让同一个账号同时具备对话用的 API Key 与签到用的网页 Cookie。
+pub(crate) fn mint_api_key(cookie: &str, tenant_id: &str) -> Result<String> {
+    let session_id = create_session()?;
+    approve_session(&session_id, cookie, tenant_id)?;
+    for attempt in 0..6 {
+        match fetch_status(&session_id)? {
+            Status::Approved { api_key } => return Ok(api_key),
+            Status::Pending => {
+                if attempt < 5 {
+                    let _ = sdk::sleep(400);
+                }
+            }
+            Status::Denied => {
+                return Err(Error::http(
+                    502,
+                    "Meoo 批准授权被拒绝，未能创建个人 API Key，请重新发起「Meoo 网页登录」",
+                ))
+            }
+            Status::Expired => {
+                return Err(Error::http(
+                    502,
+                    "Meoo 授权会话已过期，请重新发起「Meoo 网页登录」",
+                ))
+            }
+        }
+    }
+    Err(Error::http(
+        502,
+        "Meoo 已批准网页授权，但暂未取回个人 API Key：请稍后重试「Meoo 网页登录」，或改用 API Key 登录",
+    ))
 }
 
 pub fn start(params: &Value) -> Result<Value> {

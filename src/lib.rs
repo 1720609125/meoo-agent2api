@@ -40,6 +40,7 @@ mod models;
 mod oauth;
 mod project;
 mod usage;
+mod weblogin;
 
 use agent2api_wasm_sdk::{self as sdk, json, Error, Result, Value};
 
@@ -73,7 +74,7 @@ fn metadata() -> Value {
             {
                 "kind": "browser",
                 "button": "网页登录",
-                "hint": "Meoo 网页设备授权登录：浏览器打开 Meoo 授权页确认后自动添加账号（无需回调地址，授权后发放个人 API Key）。"
+                "hint": "Meoo 网页登录：在宿主内嵌官方登录窗口完成登录（阿里云账号密码 / 验证码 / 扫码），自动捕获 meoo.com 网页 Cookie 并创建个人 API Key，对话与每日签到都可直接用。"
             },
             {
                 "kind": "token",
@@ -154,24 +155,26 @@ fn auth_methods() -> Value {
         {
             "methodIndex": 0,
             "type": "oauth",
-            "label": "Meoo 网页设备授权登录",
-            "instructions": "用浏览器打开 Meoo 授权页并确认授权，面板会自动检测并添加账号（无需回调地址；授权后发放个人 API Key，可正常对话、查模型与用量）。",
+            "label": "Meoo 网页登录（自动保存签到 Cookie）",
+            "instructions": "在宿主内嵌的官方登录窗口完成 Meoo 登录（阿里云账号密码 / 短信验证码 / 扫码）即可添加账号；成功后自动创建个人 API Key 并保存 meoo.com 网页 Cookie，对话与每日签到都能直接用。网页 / 手机面板请改用「Meoo API Key」并填写网页 Cookie，或导入凭据文本。",
             "prompts": [
                 { "key": "name", "type": "text", "label": "备注名", "optional": true },
                 { "key": "projectUrlId", "type": "text", "label": "项目 urlId（可选，多项目时指定）", "optional": true }
             ],
-            "browserMode": "choice",
-            "manualCallback": false,
-            "callbackInput": "url"
+            "browserMode": "plugin",
+            "embeddedOnly": true,
+            "manualCallback": true,
+            "callbackInput": "code",
+            "validatesCallback": true
         },
         {
             "methodIndex": 1,
             "type": "api",
             "label": "Meoo API Key",
-            "instructions": "在 meoo.com → 设置 → API 密钥 里创建并复制 meoo_ak_ 开头的 API Key；如需每日签到，再在浏览器打开 meoo.com → F12 → Network → 复制任意请求的整行 Cookie 填到「网页 Cookie」。多项目时请填写要使用的项目 urlId。",
+            "instructions": "在 meoo.com → 设置 → API 密钥 创建并复制 meoo_ak_ 开头的 API Key；每日签到还需要同一个账号的网页 Cookie：浏览器登录 meoo.com 后打开 F12 → Network → 点任意 meoo.com 请求 → 复制 Request Headers 里的整行 Cookie（含 oneday_sid 与 login_oneday_ticket）填入「网页 Cookie」；或直接用「Meoo 网页登录」自动保存。多项目时请填写要使用的项目 urlId。",
             "prompts": [
                 { "key": "apiKey", "type": "text", "label": "API Key", "secret": true },
-                { "key": "webCookie", "type": "text", "label": "网页 Cookie（可选，每日签到用）", "secret": true, "optional": true },
+                { "key": "webCookie", "type": "text", "label": "网页 Cookie（签到用，已用网页登录可留空）", "secret": true, "optional": true },
                 { "key": "projectUrlId", "type": "text", "label": "项目 urlId（可选，多项目时指定）", "optional": true },
                 { "key": "name", "type": "text", "label": "备注名", "optional": true }
             ]
@@ -184,6 +187,19 @@ fn auth_methods() -> Value {
             "prompts": [
                 { "key": "credentialJson", "type": "text", "label": "凭据文本", "secret": true }
             ]
+        },
+        {
+            "methodIndex": 3,
+            "type": "oauth",
+            "label": "Meoo 网页设备授权登录（仅 API Key，无签到 Cookie）",
+            "instructions": "用外置浏览器打开 Meoo 授权页并确认授权，面板自动检测并添加账号（无需回调地址；仅发放个人 API Key，可对话、查模型与用量，但没有网页 Cookie，不能自动每日签到；需要签到请用「Meoo 网页登录」）。",
+            "prompts": [
+                { "key": "name", "type": "text", "label": "备注名", "optional": true },
+                { "key": "projectUrlId", "type": "text", "label": "项目 urlId（可选，多项目时指定）", "optional": true }
+            ],
+            "browserMode": "choice",
+            "manualCallback": false,
+            "callbackInput": "url"
         }
     ] })
 }
@@ -271,19 +287,30 @@ mod tests {
         assert_eq!(meta["capabilities"]["web_login"], true);
         assert_eq!(meta["capabilities"]["refresh"], false);
         assert_eq!(meta["login_methods"][0]["kind"], "browser");
+        assert!(meta["login_methods"][0]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Cookie"));
         assert_eq!(meta["checkin"]["daily"], true);
         let methods = auth_methods();
         let rows = methods["methods"].as_array().unwrap();
-        // Meoo 只给官方 CLI 公开客户端批了 cli.compat，OAuth 跳转回调无法驱动 Agent 对话，
-        // 因此只暴露网页设备授权登录（0）+ API Key（1）+ 凭据文本导入（2）。
-        assert_eq!(rows.len(), 3);
+        // 0 = 宿主内嵌浏览器网页登录（自动捕获 Cookie → 自动创建 API Key，签到可用）；
+        // 1 = API Key（可带 Cookie）；2 = 凭据文本导入；3 = 外置浏览器设备授权（仅 API Key）。
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["type"], "oauth");
         assert_eq!(rows[0]["methodIndex"], 0);
-        assert_eq!(rows[0]["manualCallback"], false);
+        assert_eq!(rows[0]["browserMode"], "plugin");
+        assert_eq!(rows[0]["embeddedOnly"], true);
+        assert_eq!(rows[0]["callbackInput"], "code");
+        assert_eq!(rows[0]["validatesCallback"], true);
         assert_eq!(rows[1]["type"], "api");
         assert_eq!(rows[1]["methodIndex"], 1);
         assert_eq!(rows[2]["type"], "api");
         assert_eq!(rows[2]["methodIndex"], 2);
+        assert_eq!(rows[3]["type"], "oauth");
+        assert_eq!(rows[3]["methodIndex"], 3);
+        assert_eq!(rows[3]["browserMode"], "choice");
+        assert_eq!(rows[3]["manualCallback"], false);
     }
 
     #[test]

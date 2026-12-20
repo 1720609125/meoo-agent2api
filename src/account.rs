@@ -265,9 +265,171 @@ pub fn view(secret: &Value) -> Value {
     view
 }
 
+fn looks_like_cookie_text(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && !text.starts_with("meoo_ak_")
+        && !text.starts_with('{')
+        && !text.starts_with('[')
+        && text.contains('=')
+}
+
+fn cookie_pair(name: &str, value: &str) -> Option<String> {
+    let name = name.trim();
+    let value = value.trim();
+    if name.is_empty()
+        || value.is_empty()
+        || name.len() > 128
+        || value.len() > 8192
+        || name
+            .bytes()
+            .any(|byte| !byte.is_ascii_graphic() || matches!(byte, b';' | b'=' | b','))
+        || value.bytes().any(|byte| matches!(byte, b';' | b'\r' | b'\n'))
+    {
+        return None;
+    }
+    Some(format!("{name}={value}"))
+}
+
+fn meoo_domain(domain: &str) -> bool {
+    let domain = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    domain == "meoo.com" || domain.ends_with(".meoo.com")
+}
+
+fn cookies_from_rows(rows: &[Value]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for row in rows {
+        let Some(object) = row.as_object() else {
+            let found = cookie_from_value(row, 2);
+            if !found.is_empty() {
+                parts.push(found);
+            }
+            continue;
+        };
+        if let Some(domain) = object.get("domain").and_then(Value::as_str) {
+            if !domain.trim().is_empty() && !meoo_domain(domain) {
+                continue;
+            }
+        }
+        let name = object.get("name").and_then(Value::as_str).unwrap_or("");
+        let value = object.get("value").and_then(Value::as_str).unwrap_or("");
+        if let Some(pair) = cookie_pair(name, value) {
+            parts.push(pair);
+        }
+    }
+    parts.join("; ")
+}
+
+fn cookies_from_map(map: &serde_json::Map<String, Value>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (name, value) in map {
+        if let Some(value) = value.as_str() {
+            if let Some(pair) = cookie_pair(name, value) {
+                parts.push(pair);
+            }
+        }
+    }
+    parts.join("; ")
+}
+
+/// 从宿主捕获结果 / 粘贴文本 / 凭据 JSON 中提取 meoo.com Cookie。
+///
+/// 兼容：整行 Cookie 字符串（可带 `Cookie:` 前缀）；JSON 里的 `cookie` / `cookieHeader` /
+/// `cookies`（字符串、`{name,value,domain}` 数组或 `name -> value` 映射）；`headers.Cookie`；
+/// 以及 JSON 字符串化的上述结构。数组里带域名的条目只保留 `meoo.com` / `*.meoo.com`。
+fn cookie_from_value(value: &Value, depth: usize) -> String {
+    if depth > 4 {
+        return String::new();
+    }
+    match value {
+        Value::String(raw) => {
+            let text = raw.trim();
+            if text.is_empty() {
+                return String::new();
+            }
+            if text.starts_with('{') || text.starts_with('[') {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    let found = cookie_from_value(&parsed, depth + 1);
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+            }
+            let normalized = normalize_cookie(text);
+            if normalized.contains('=') {
+                normalized
+            } else {
+                String::new()
+            }
+        }
+        Value::Array(rows) => cookies_from_rows(rows),
+        Value::Object(map) => {
+            for key in [
+                "webCookie",
+                "web_cookie",
+                "cookieHeader",
+                "cookie_header",
+                "cookieString",
+                "cookie_string",
+                "cookieText",
+                "cookie_text",
+                "cookie",
+                "rawCookie",
+                "raw_cookie",
+                "cookies",
+            ] {
+                if let Some(field) = map.get(key) {
+                    let found = cookie_from_value(field, depth + 1);
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+            }
+            if let Some(Value::Object(headers)) = map.get("headers") {
+                for (name, field) in headers {
+                    if name.eq_ignore_ascii_case("cookie") {
+                        let found = cookie_from_value(field, depth + 1);
+                        if !found.is_empty() {
+                            return found;
+                        }
+                    }
+                }
+            }
+            if map.contains_key("oneday_sid")
+                || map.contains_key("login_oneday_ticket")
+                || map.contains_key("__meeo_device_id__")
+            {
+                let joined = cookies_from_map(map);
+                if !joined.is_empty() {
+                    return joined;
+                }
+            }
+            for key in ["data", "payload", "storage", "cookieJson", "cookiesJson"] {
+                if let Some(field) = map.get(key) {
+                    let found = cookie_from_value(field, depth + 1);
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+            }
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+/// 规范化后的 Cookie 文本；没有 Cookie 时返回空串。
+pub fn cookie_from_payload(payload: &Value) -> String {
+    normalize_cookie(&cookie_from_value(payload, 0))
+}
+
 fn key_from_payload(payload: &Value) -> String {
     if let Some(raw) = payload.as_str() {
-        return strip_bearer(raw);
+        let token = strip_bearer(raw);
+        if token.starts_with("meoo_ak_") || !looks_like_cookie_text(&token) {
+            return token;
+        }
+        return String::new();
     }
     for key in [
         "apiKey",
@@ -288,7 +450,55 @@ fn key_from_payload(payload: &Value) -> String {
     String::new()
 }
 
-/// 解析登录输入（`login.forms.v1`：manual / file_text）。
+struct WebIdentity {
+    user_id: String,
+    name: String,
+    tenant_id: String,
+}
+
+/// 用网页 Cookie 调 `/api/v1/user/me` 校验并读取网页身份与租户（团队账号批准授权时需要
+/// `X-Tenant-Id`，个人账号为空）。
+fn verify_web_cookie(cookie: &str) -> Result<WebIdentity> {
+    let reply = client::web_get(endpoints::WEB_ME_PATH, cookie, 15_000)?;
+    if client::web_need_login(reply.status, &reply.body) {
+        return Err(Error::http(
+            400,
+            "Meoo 网页登录 Cookie 无效或已过期（NEED_LOGIN）：请重新发起「Meoo 网页登录」，或改用 API Key 并填写 meoo.com 的最新整行网页 Cookie",
+        ));
+    }
+    if !reply.is_success() {
+        let detail = client::error_text(&reply.body, &reply.raw);
+        return Err(Error::http(
+            400,
+            format!("网页 Cookie 校验失败：{detail}"),
+        ));
+    }
+    let data = client::envelope_data(&reply.body);
+    let user_id = scalar(&data, &["user_id", "userId", "uid", "open_id", "id"]);
+    let name = text(&data, &["username", "name", "nickname"]);
+    let mut tenant_id = data
+        .get("tenant")
+        .map(|tenant| scalar(tenant, &["id", "tenant_id", "tenantId"]))
+        .unwrap_or_default();
+    if tenant_id.is_empty() {
+        tenant_id = scalar(&data, &["tenant_id", "tenantId"]);
+    }
+    if tenant_id == "0"
+        || tenant_id.len() > 64
+        || !tenant_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        tenant_id.clear();
+    }
+    Ok(WebIdentity {
+        user_id,
+        name,
+        tenant_id,
+    })
+}
+
+/// 解析登录输入（`login.forms.v1`：manual / file_text / 宿主网页登录 Cookie 回调）。
 pub fn normalize(params: &Value) -> Result<Value> {
     let source = &params["source"];
     let raw_payload = match source["kind"].as_str() {
@@ -300,32 +510,19 @@ pub fn normalize(params: &Value) -> Result<Value> {
                 .unwrap_or(payload)
                 .clone();
             if let Some(index) = payload.get("methodIndex").and_then(Value::as_u64) {
-                if index > 2 {
+                if index > 3 {
                     return Err(Error::http(400, "Meoo 登录方式已变化，请重新选择"));
                 }
-                // 0 是网页设备授权登录：只有表单里确实带了凭据文本才按旧入口继续解析，
-                // 否则提示走「网页登录」。
-                let has_credential = [
-                    "apiKey",
-                    "api_key",
-                    "accessToken",
-                    "access_token",
-                    "token",
-                    "credentialJson",
-                    "credentialText",
-                    "credential",
-                ]
-                .iter()
-                .any(|key| {
-                    fields
-                        .get(*key)
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| !text.trim().is_empty())
-                });
-                if index == 0 && !has_credential {
+                if index == 0 {
                     return Err(Error::http(
                         400,
-                        "该方式为 Meoo 网页授权登录，请通过「网页登录」入口发起",
+                        "该方式为 Meoo 网页登录，请通过「网页登录」入口发起",
+                    ));
+                }
+                if index == 3 {
+                    return Err(Error::http(
+                        400,
+                        "该方式为 Meoo 网页设备授权登录，请通过「网页登录」入口发起",
                     ));
                 }
             }
@@ -339,6 +536,8 @@ pub fn normalize(params: &Value) -> Result<Value> {
             if raw.starts_with('{') {
                 serde_json::from_str::<Value>(raw)
                     .map_err(|_| Error::http(400, "Meoo 凭据 JSON 无法解析"))?
+            } else if looks_like_cookie_text(raw) {
+                json!({ "cookie": raw })
             } else {
                 json!({ "apiKey": raw })
             }
@@ -357,7 +556,7 @@ pub fn normalize(params: &Value) -> Result<Value> {
         }
     };
 
-    // 兼容「整段凭据 JSON 贴在第一个输入框」。
+    // 兼容「整段凭据 JSON / Cookie 文本贴在第一个输入框」。
     let mut payload = raw_payload;
     if let Some(raw) = payload
         .get("credentialJson")
@@ -369,15 +568,56 @@ pub fn normalize(params: &Value) -> Result<Value> {
         payload = if raw.starts_with('{') {
             serde_json::from_str::<Value>(raw)
                 .map_err(|_| Error::http(400, "Meoo 凭据 JSON 无法解析"))?
+        } else if looks_like_cookie_text(raw) {
+            json!({ "cookie": raw })
         } else {
             json!({ "apiKey": raw })
         };
     }
 
-    let api_key = key_from_payload(&payload);
-    if api_key.is_empty() {
+    let mut api_key = key_from_payload(&payload);
+    let cookie = cookie_from_payload(&payload);
+    // 宿主捕获的 Cookie JSON 里若带无关的 `token` / `key` 字段，不把它误当 API Key；
+    // 仅当明确给了 apiKey 字段或值确实是 meoo_ak_ 时才走「API Key + Cookie」路径。
+    if !api_key.is_empty() && !api_key.starts_with("meoo_ak_") && !cookie.is_empty() {
+        let explicit_key = ["apiKey", "api_key"].iter().any(|key| {
+            payload
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+        if !explicit_key {
+            api_key.clear();
+        }
+    }
+
+    if !cookie.is_empty() {
+        if !has_required_cookies(&cookie) {
+            let message = if api_key.is_empty() {
+                "Meoo 登录窗口没有返回完整的网页 Cookie（缺少 oneday_sid 或 login_oneday_ticket）：请重新发起「Meoo 网页登录」；网页 / 手机面板请改用「Meoo API Key」并填写 meoo.com 的整行网页 Cookie"
+            } else {
+                "网页 Cookie 缺少必要字段：需同时包含 oneday_sid 与 login_oneday_ticket。请在浏览器打开 meoo.com → F12 → Network → 点任意 meoo.com 请求 → 复制 Request Headers 里的整行 Cookie"
+            };
+            return Err(Error::http(400, message));
+        }
+        if cookie.len() > 16_384 || !cookie.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ') {
+            return Err(Error::http(400, "网页 Cookie 格式无效或过长"));
+        }
+    }
+
+    if api_key.is_empty() && cookie.is_empty() {
         return Err(Error::http(400, "请填写 Meoo API Key（meoo_ak_ 开头）"));
     }
+
+    // 网页登录（宿主内嵌官方登录窗口）只回传了 Cookie：用 Cookie 自动批准一个 CLI
+    // 授权会话换取个人 API Key，让同一账号同时拥有对话凭据与签到 Cookie。
+    let mut verified_web: Option<WebIdentity> = None;
+    if api_key.is_empty() {
+        let web = verify_web_cookie(&cookie)?;
+        api_key = crate::device::mint_api_key(&cookie, &web.tenant_id)?;
+        verified_web = Some(web);
+    }
+
     if api_key.starts_with("meoo_project_service") {
         return Err(Error::http(
             400,
@@ -392,20 +632,6 @@ pub fn normalize(params: &Value) -> Result<Value> {
     }
     if api_key.len() > 512 || !api_key.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(Error::http(400, "Meoo API Key 格式无效"));
-    }
-
-    let cookie_raw = text(&payload, &["webCookie", "web_cookie", "cookie"]);
-    let cookie = normalize_cookie(&cookie_raw);
-    if !cookie.is_empty() {
-        if !has_required_cookies(&cookie) {
-            return Err(Error::http(
-                400,
-                "网页 Cookie 缺少必要字段：需同时包含 oneday_sid 与 login_oneday_ticket。请在浏览器打开 meoo.com → F12 → Network → 点任意 meoo.com 请求 → 复制 Request Headers 里的整行 Cookie",
-            ));
-        }
-        if cookie.len() > 16_384 || !cookie.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ') {
-            return Err(Error::http(400, "网页 Cookie 格式无效或过长"));
-        }
     }
 
     let explicit_project = clean_project_input(&text(
@@ -433,38 +659,27 @@ pub fn normalize(params: &Value) -> Result<Value> {
     let identity_name = text(&ident, &["name", "nickname", "username"]);
     let identity_project = scalar(&ident, &["project_url_id", "projectUrlId"]);
 
-    // 2) 解析项目（urlId）。
-    let project_url_id = project::resolve(&api_key, &explicit_project, &identity_project)?;
-
-    // 3) 若绑定 Cookie，校验其属于同一账号并可用。
+    // 2) 若绑定 / 登录带来 Cookie，校验其属于同一账号并可用。
     let mut cookie_name = String::new();
     if !cookie.is_empty() {
-        let reply = client::web_get(endpoints::WEB_ME_PATH, &cookie, 15_000)?;
-        if client::web_need_login(reply.status, &reply.body) {
-            return Err(Error::http(
-                400,
-                "网页 Cookie 无效或已过期（NEED_LOGIN）：请刷新 meoo.com 重新登录后，复制最新的整行 Cookie",
-            ));
-        }
-        if !reply.is_success() {
-            let detail = client::error_text(&reply.body, &reply.raw);
-            return Err(Error::http(
-                400,
-                format!("网页 Cookie 校验失败：{detail}"),
-            ));
-        }
-        let data = client::envelope_data(&reply.body);
-        let cookie_uid = scalar(&data, &["user_id", "userId", "uid", "open_id", "id"]);
-        cookie_name = text(&data, &["username", "name", "nickname"]);
-        if !cookie_uid.is_empty() && cookie_uid != user_id {
+        let web = match verified_web {
+            Some(web) => web,
+            None => verify_web_cookie(&cookie)?,
+        };
+        cookie_name = web.name;
+        if !web.user_id.is_empty() && web.user_id != user_id {
             return Err(Error::http(
                 400,
                 format!(
-                    "网页 Cookie 属于另一个账号（uid: {cookie_uid}），与 API Key 账号（uid: {user_id}）不一致，无法绑定"
+                    "网页 Cookie 属于另一个账号（uid: {}），与 API Key 账号（uid: {user_id}）不一致，无法绑定",
+                    web.user_id
                 ),
             ));
         }
     }
+
+    // 3) 解析项目（urlId）。
+    let project_url_id = project::resolve(&api_key, &explicit_project, &identity_project)?;
 
     let mut name = clean(&text(&payload, &["name", "remark"]), 80);
     if name.contains(&api_key) {
@@ -616,5 +831,62 @@ mod tests {
         assert!(!text.contains("oid_1"));
         assert!(!text.contains("cli.compat"));
         assert_host_whitelist(&view);
+    }
+
+    #[test]
+    fn extracts_captured_cookies_from_host_payload_shapes() {
+        // 1) 宿主直接回传整行 Cookie 字符串。
+        assert_eq!(
+            cookie_from_payload(&json!("Cookie: oneday_sid=a; login_oneday_ticket=b")),
+            "oneday_sid=a; login_oneday_ticket=b"
+        );
+        // 2) 字符串化的 JSON。
+        let embedded = json!({"cookies": "oneday_sid=a; login_oneday_ticket=b"});
+        assert_eq!(
+            cookie_from_payload(&json!(embedded.to_string())),
+            "oneday_sid=a; login_oneday_ticket=b"
+        );
+        // 3) 宿主 Cookie 数组：只保留 meoo.com 的条目。
+        let rows = json!([
+            {"name": "oneday_sid", "value": "a", "domain": ".meoo.com"},
+            {"name": "login_oneday_ticket", "value": "b", "domain": "meoo.com"},
+            {"name": "aliyun_session", "value": "z", "domain": ".aliyun.com"}
+        ]);
+        assert_eq!(
+            cookie_from_payload(&json!({ "cookies": rows })),
+            "oneday_sid=a; login_oneday_ticket=b"
+        );
+        // 4) headers.Cookie / name->value 映射。
+        let headers = json!({"headers": {"Cookie": "oneday_sid=a; login_oneday_ticket=b"}});
+        assert_eq!(
+            cookie_from_payload(&headers),
+            "oneday_sid=a; login_oneday_ticket=b"
+        );
+        let map = json!({"oneday_sid": "a", "login_oneday_ticket": "b"});
+        let from_map = cookie_from_payload(&map);
+        assert!(has_required_cookies(&from_map));
+        assert!(from_map.contains("oneday_sid=a"));
+        assert!(from_map.contains("login_oneday_ticket=b"));
+        // 5) 普通 API Key / 空载荷不会被误判为 Cookie。
+        assert_eq!(cookie_from_payload(&json!({"apiKey": "meoo_ak_123"})), "");
+        assert_eq!(cookie_from_payload(&Value::Null), "");
+        assert_eq!(key_from_payload(&json!("oneday_sid=a; login_oneday_ticket=b")), "");
+        assert_eq!(key_from_payload(&json!("meoo_ak_123")), "meoo_ak_123");
+    }
+
+    #[test]
+    fn rejects_removed_manual_methods_before_network() {
+        let web = normalize(&json!({
+            "source": { "kind": "manual", "payload": { "methodIndex": 0, "inputs": {} } }
+        }));
+        assert!(web.unwrap_err().message.contains("网页登录"));
+        let device = normalize(&json!({
+            "source": { "kind": "manual", "payload": { "methodIndex": 3, "inputs": {} } }
+        }));
+        assert!(device.unwrap_err().message.contains("网页登录"));
+        let stale = normalize(&json!({
+            "source": { "kind": "manual", "payload": { "methodIndex": 9, "inputs": {} } }
+        }));
+        assert!(stale.unwrap_err().message.contains("已变化"));
     }
 }

@@ -45,6 +45,9 @@ pub const OAUTH_TOKEN_PATH: &str = "/oauth/token";
 pub const OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
 /// 网页设备授权（个人 AK）：创建 / 轮询授权会话；授权页 `https://meoo.com/cli/login?session_id=…`。
 pub const DEVICE_SESSION_PATH: &str = "/api/v1/cli/auth/session";
+/// 网页会话：已登录的 meoo.com 浏览器批准 CLI 授权会话（原 `/cli/login` 页面同款接口，
+/// 需要 `oneday_sid` + `login_oneday_ticket` Cookie）。
+pub const DEVICE_APPROVE_PATH: &str = "/api/v1/cli/auth/approve";
 
 /// OpenAPI：Agent 能力（模型 / 性能档位 / 默认值）。
 pub fn capabilities_path(project: &str) -> String {

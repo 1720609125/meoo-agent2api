@@ -1,6 +1,6 @@
 [package]
 name = "meoo-agent2api"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 description = "Agent2API provider plugin: Meoo (秒悟) Agent via web device authorization / API key, conversation resume, model catalog, usage & daily check-in"

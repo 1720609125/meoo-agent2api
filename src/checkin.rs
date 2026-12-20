@@ -158,7 +158,7 @@ pub fn claim() -> Result<Value> {
         }
         return Ok(report(
             "ineligible",
-            "尚未填写网页 Cookie，无法自动领取每日登录积分：请在账号里补充 meoo.com 的网页 Cookie（需包含 oneday_sid 与 login_oneday_ticket），或到 meoo.com 手动登录领取（网页授权登录账号默认不带 Cookie，可在账号里改用带 Cookie 的 API Key 登录）",
+            "当前账号还没有 meoo.com 网页 Cookie，无法自动领取每日登录积分：请对账号点「重新登录 / 网页登录」走一次「Meoo 网页登录」（内嵌官方登录窗口会自动保存 Cookie 并创建 API Key，之后每天可自动签到）；也可改用「Meoo API Key」方式并填写网页 Cookie（含 oneday_sid 与 login_oneday_ticket），或到 meoo.com 手动登录领取",
             None,
         ));
     }
