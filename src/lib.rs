@@ -66,7 +66,7 @@ fn metadata() -> Value {
             "sse_strip_newline_chunks": false,
             "anonymous_default_session": false,
             "system_proxy_when_unset": false,
-            "refresh_uses_account": false,
+            "refresh_uses_account": true,
             "supports_default_model": false,
             "env_credentials": false
         },
@@ -286,6 +286,8 @@ mod tests {
         assert_eq!(meta["capabilities"]["checkin"], true);
         assert_eq!(meta["capabilities"]["web_login"], true);
         assert_eq!(meta["capabilities"]["refresh"], false);
+        assert_eq!(meta["capabilities"]["model_refresh"], true);
+        assert_eq!(meta["capabilities"]["refresh_uses_account"], true);
         assert_eq!(meta["login_methods"][0]["kind"], "browser");
         assert!(meta["login_methods"][0]["hint"]
             .as_str()
